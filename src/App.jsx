@@ -349,7 +349,8 @@ export default function App() {
   const [orders, setOrders] = useState(() => {
     try {
       const saved = localStorage.getItem('glowora_orders_v1');
-      return saved ? JSON.parse(saved) : INITIAL_ORDERS;
+      const parsed = saved ? JSON.parse(saved) : INITIAL_ORDERS;
+      return Array.isArray(parsed) ? parsed.filter(order => !['GLW-8491', 'GLW-8492', 'GLW-8493'].includes(order?.id)) : INITIAL_ORDERS;
     } catch {
       return INITIAL_ORDERS;
     }
@@ -1503,7 +1504,7 @@ function HomePage({ heroOffer, products, lang, onNavigateShop, onSelectProduct, 
             </div>
           ))}
         </div>
-      </section>
+      </section>}
     </div>
   );
 }
@@ -2483,9 +2484,9 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
               </p>
             </div>
           </div>
-        ) : (
+        ) : queryId.trim() ? (
           <div className="text-center py-10">
-            <p className="text-sm text-[#30252A]/65">No order found matching “{queryId}”.</p>
+            <p className="text-sm text-[#30252A]/65">No order found matching “{queryId}”.
             <button
               onClick={onNavigateShop}
               className="mt-4 text-xs font-bold text-[#B86D83] hover:underline"
@@ -2493,6 +2494,8 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
               Browse Storefront
             </button>
           </div>
+        ) : (
+          <p className="text-center py-8 text-sm text-[#30252A]/60">Your order status will appear here after you enter your Order ID.</p>
         )}
       </div>
     </div>
@@ -2517,8 +2520,6 @@ function AdminPortal({
   setPromoCodes,
   showToast
 }) {
-  const [pinInput, setPinInput] = useState('');
-  const [authError, setAuthError] = useState('');
   const [adminTab, setAdminTab] = useState('overview'); // 'overview' | 'products' | 'offers' | 'orders' | 'inventory' | 'deploy'
 
   // Admin stays locked until server-verified authentication and database RLS are configured.
