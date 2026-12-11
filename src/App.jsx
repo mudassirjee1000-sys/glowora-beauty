@@ -2164,7 +2164,7 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
     setAppliedPromo(found);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const errors = {};
     if (customerName.trim().length < 3) errors.customerName = 'Please enter your full name.';
