@@ -484,6 +484,18 @@ export default function App() {
     saveProducts();
   }, [products, isAdminAuthenticated, remoteCatalogLoaded]);
 
+  useEffect(() => {
+    if (!supabase || !isAdminAuthenticated) return;
+    const rows = promoCodes.map(promo => ({
+      id: promo.id, code: promo.code, description: promo.description || '',
+      discount_percent: Number(promo.discountPercent), start_date: promo.startDate,
+      expiry_date: promo.expiryDate, active: Boolean(promo.active)
+    }));
+    supabase.from('offers').upsert(rows).then(({ error }) => {
+      if (error) showToast('Promotion changes were not saved: ' + error.message, 'error');
+    });
+  }, [promoCodes, isAdminAuthenticated]);
+
   // Cart Derived Values
   const activeProducts = useMemo(() => products.filter(p => p.active), [products]);
 
@@ -3479,7 +3491,10 @@ function AdminOrderManager({ orders, setOrders, showToast }) {
     });
   }, [orders, statusFilter, searchTerm]);
 
-  const updateOrderStatus = (orderId, nextStatus) => {
+  const updateOrderStatus = async (orderId, nextStatus) => {
+    if (!supabase) return showToast('Supabase is not configured.', 'error');
+    const { error } = await supabase.from('orders').update({ status: nextStatus }).eq('id', orderId);
+    if (error) return showToast('Order status was not saved: ' + error.message, 'error');
     setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, status: nextStatus } : o)));
     showToast(`Order ${orderId} updated to ${nextStatus}`);
   };
