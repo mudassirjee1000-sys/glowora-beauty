@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { supabase, isSupabaseConfigured, productFromRow, productToRow, orderFromRow } from './lib/supabase';
 import {
   ShoppingBag, Search, Menu, X, ChevronRight, ChevronLeft, Star, ShieldCheck,
   Truck, Sparkles, CheckCircle2, AlertTriangle, Package, ArrowRight, Plus, Minus,
@@ -315,7 +316,7 @@ const getLocalDateISO = () => {
   return `${year}-${month}-${day}`;
 };
 
-const LIVE_ORDERING_ENABLED = false; // Enable only after shared, secure Supabase order storage is connected.
+const LIVE_ORDERING_ENABLED = isSupabaseConfigured;
 
 const formatPKR = (amount) => {
   return `Rs. ${Number(amount || 0).toLocaleString('en-PK')}`;
@@ -415,11 +416,73 @@ export default function App() {
 
   // Admin Auth State
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+  const [backendReady, setBackendReady] = useState(false);
+  const [remoteCatalogLoaded, setRemoteCatalogLoaded] = useState(false);
 
   const showToast = (msg, type = 'success') => {
     setToastMessage({ msg, type });
     setTimeout(() => setToastMessage(null), 3200);
   };
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const loadStorefrontData = async () => {
+      const [{ data: productRows, error: productError }, { data: offerRows }] = await Promise.all([
+        supabase.from('products').select('*').order('created_at', { ascending: true }),
+        supabase.from('offers').select('*').eq('active', true)
+      ]);
+      if (!active) return;
+      if (!productError && productRows?.length) setProducts(productRows.map(productFromRow));
+      if (offerRows?.length) setPromoCodes(offerRows.map(row => ({
+        id: row.id, code: row.code, description: row.description,
+        discountPercent: row.discount_percent, startDate: row.start_date,
+        expiryDate: row.expiry_date, active: row.active
+      })));
+      setRemoteCatalogLoaded(!productError);
+      const { error: rpcError } = await supabase.rpc('track_glowora_order', { p_order_id: '__glowora_health_check__' });
+      if (active) setBackendReady(!productError && !rpcError && Boolean(productRows?.length));
+    };
+    loadStorefrontData();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const verifySession = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      const { data: profile } = await supabase.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
+      if (active) setIsAdminAuthenticated(profile?.role === 'admin');
+    };
+    verifySession();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session && active) setIsAdminAuthenticated(false);
+    });
+    return () => { active = false; subscription.unsubscribe(); };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !isAdminAuthenticated) return;
+    let active = true;
+    const loadOrders = async () => {
+      const { data, error } = await supabase.from('orders').select('*, order_items(*)').order('created_at', { ascending: false });
+      if (active && !error) setOrders((data || []).map(orderFromRow));
+      if (active && error) showToast('Could not load orders: ' + error.message, 'error');
+    };
+    loadOrders();
+    return () => { active = false; };
+  }, [isAdminAuthenticated]);
+
+  useEffect(() => {
+    if (!supabase || !isAdminAuthenticated || !remoteCatalogLoaded) return;
+    const saveProducts = async () => {
+      const { error } = await supabase.from('products').upsert(products.map(productToRow));
+      if (error) showToast('Product changes were not saved: ' + error.message, 'error');
+    };
+    saveProducts();
+  }, [products, isAdminAuthenticated, remoteCatalogLoaded]);
 
   // Cart Derived Values
   const activeProducts = useMemo(() => products.filter(p => p.active), [products]);
@@ -526,31 +589,37 @@ export default function App() {
       });
   }, [activeProducts, selectedCategory, maxPriceFilter, inStockOnly, searchQuery, sortBy]);
 
-  // Handle COD Order Placement
-  const handlePlaceOrder = (orderPayload) => {
-    const newOrderId = `GLW-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-    const now = new Date();
-    const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate()
-    ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
+  const handlePlaceOrder = async (orderPayload) => {
+    if (!supabase || !backendReady) {
+      showToast('Online ordering is not ready yet. Please try again later.', 'error');
+      return;
+    }
+    const { data, error } = await supabase.rpc('place_glowora_cod_order', {
+      p_customer_name: orderPayload.customerName,
+      p_phone: orderPayload.phone,
+      p_city: orderPayload.city,
+      p_address: orderPayload.address,
+      p_instructions: orderPayload.instructions,
+      p_items: orderPayload.items.map(item => ({ id: item.id, quantity: item.quantity })),
+      p_promo_code: orderPayload.promoCode || null
+    });
+    if (error) return showToast(error.message || 'Your order could not be placed.', 'error');
     const newOrder = {
-      id: newOrderId,
-      ...orderPayload,
-      paymentMethod: 'Cash on Delivery (COD)',
-      status: 'Pending',
-      createdAt: formattedDate
+      id: data.id, customerName: data.customer_name, phone: data.phone,
+      city: data.city, address: data.address, instructions: data.instructions || '',
+      subtotal: Number(data.subtotal_pkr), discountAmount: Number(data.discount_pkr),
+      promoCode: data.promo_code || '', deliveryFee: Number(data.delivery_fee_pkr),
+      total: Number(data.total_pkr), paymentMethod: data.payment_method,
+      status: data.status, createdAt: new Date(data.created_at).toLocaleString(),
+      items: (data.items || []).map(item => ({
+        id: item.product_id, name: item.product_name,
+        price: Number(item.unit_price_pkr), quantity: Number(item.quantity)
+      }))
     };
-
-    // Deduct ordered stock from inventory
-    setProducts(prev =>
-      prev.map(prod => {
-        const orderedItem = orderPayload.items.find(i => i.id === prod.id);
-        if (!orderedItem) return prod;
-        return { ...prod, stock: Math.max(0, prod.stock - orderedItem.quantity) };
-      })
-    );
-
+    setProducts(prev => prev.map(product => {
+      const ordered = newOrder.items.find(item => item.id === product.id);
+      return ordered ? { ...product, stock: Math.max(0, product.stock - ordered.quantity) } : product;
+    }));
     setOrders(prev => [newOrder, ...prev]);
     setLastPlacedOrder(newOrder);
     setCart([]);
@@ -944,6 +1013,7 @@ export default function App() {
             deliveryFee={deliveryFee}
             promoCodes={promoCodes}
             onPlaceOrder={handlePlaceOrder}
+            orderingEnabled={backendReady}
             onBackToShop={() => setActiveView('shop')}
           />
         )}
@@ -967,8 +1037,20 @@ export default function App() {
         {activeView === 'admin' && (
           <AdminPortal
             isAuthenticated={isAdminAuthenticated}
-            onAuthenticate={() => setIsAdminAuthenticated(true)}
-            onLogout={() => {
+            onAuthenticate={async (email, password) => {
+              if (!supabase) return { error: { message: 'Supabase is not configured.' } };
+              const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+              if (error) return { error };
+              const { data: profile, error: profileError } = await supabase.from('profiles').select('role').eq('id', data.user.id).maybeSingle();
+              if (profileError || profile?.role !== 'admin') {
+                await supabase.auth.signOut();
+                return { error: { message: 'This account is not authorized as a Glowora administrator.' } };
+              }
+              setIsAdminAuthenticated(true);
+              return { error: null };
+            }}
+            onLogout={async () => {
+              if (supabase) await supabase.auth.signOut();
               setIsAdminAuthenticated(false);
               setActiveView('home');
             }}
@@ -2031,7 +2113,7 @@ function CartDrawer({
 // 9. CHECKOUT PAGE (STRICTLY CASH ON DELIVERY ONLY — PAKISTAN)
 // ============================================================================
 
-function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, onBackToShop }) {
+function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, orderingEnabled, onBackToShop }) {
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('Lahore');
@@ -2309,14 +2391,14 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
             </div>
 
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
-              Online ordering is temporarily disabled while secure shared order storage is being configured. Cash on Delivery will remain the only payment method.
+              Online ordering is not yet connected to the Glowora database. Cash on Delivery will remain the only payment method.
             </div>
             <button
               type="submit"
-              disabled={!LIVE_ORDERING_ENABLED}
+              disabled={!orderingEnabled}
               className="w-full py-4 px-6 rounded-2xl bg-[#B86D83] text-white font-semibold text-sm shadow-lg shadow-[#B86D83]/25 transition disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {LIVE_ORDERING_ENABLED ? `Confirm COD Order • ${formatPKR(finalTotal)}` : 'Online Ordering Temporarily Unavailable'}
+              {orderingEnabled ? `Confirm COD Order • ${formatPKR(finalTotal)}` : 'Online Ordering Temporarily Unavailable'}
             </button>
           </div>
         </div>
@@ -2399,10 +2481,25 @@ function OrderSuccessPage({ order, onContinueShopping, onTrackOrder }) {
 
 function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
   const [queryId, setQueryId] = useState(initialOrderId || '');
-  const foundOrder = useMemo(
+  const [remoteOrder, setRemoteOrder] = useState(null);
+  const [trackLoading, setTrackLoading] = useState(false);
+  useEffect(() => {
+    if (!supabase || !queryId.trim()) { setRemoteOrder(null); return; }
+    let active = true;
+    const timer = setTimeout(async () => {
+      setTrackLoading(true);
+      const { data, error } = await supabase.rpc('track_glowora_order', { p_order_id: queryId.trim() });
+      if (!active) return;
+      setRemoteOrder(!error && data ? data : null);
+      setTrackLoading(false);
+    }, 350);
+    return () => { active = false; clearTimeout(timer); };
+  }, [queryId]);
+  const localOrder = useMemo(
     () => orders.find(o => o.id.toLowerCase() === queryId.trim().toLowerCase()),
     [orders, queryId]
   );
+  const foundOrder = remoteOrder ? { id: remoteOrder.id, status: remoteOrder.status, city: remoteOrder.city, total: localOrder?.total } : localOrder;
 
   const steps = ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered'];
   const currentStepIdx = foundOrder ? steps.indexOf(foundOrder.status) : -1;
@@ -2479,11 +2576,13 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
                 <strong>Delivery city:</strong> {foundOrder.city}
               </p>
               <p>
-                <strong>COD Amount:</strong>{' '}
-                <span className="font-bold text-[#B86D83]">{formatPKR(foundOrder.total)}</span>
+                {Number.isFinite(foundOrder.total) && <><strong>COD Amount:</strong>{' '}
+                <span className="font-bold text-[#B86D83]">{formatPKR(foundOrder.total)}</span></>}
               </p>
             </div>
           </div>
+        ) : queryId.trim() && trackLoading ? (
+          <p className="text-center py-8 text-sm text-[#30252A]/60">Checking your order status…</p>
         ) : queryId.trim() ? (
           <div className="text-center py-10">
             <p className="text-sm text-[#30252A]/65">No order found matching “{queryId}”.</p>
@@ -2520,25 +2619,36 @@ function AdminPortal({
   setPromoCodes,
   showToast
 }) {
-  const [adminTab, setAdminTab] = useState('overview'); // 'overview' | 'products' | 'offers' | 'orders' | 'inventory' | 'deploy'
+  const [adminTab, setAdminTab] = useState('overview');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
 
-  // Admin stays locked until server-verified authentication and database RLS are configured.
   if (!isAuthenticated) {
+    const submitLogin = async (event) => {
+      event.preventDefault();
+      setLoginError('');
+      setLoginLoading(true);
+      const result = await onAuthenticate(loginEmail.trim(), loginPassword);
+      setLoginLoading(false);
+      if (result?.error) setLoginError(result.error.message || 'Sign-in failed.');
+    };
     return (
       <div className="min-h-[75vh] flex items-center justify-center px-4 py-12">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-[#EAD8D0] p-8 shadow-lg">
-          <div className="w-12 h-12 rounded-2xl bg-[#F8EDF0] text-[#B86D83] flex items-center justify-center mb-5">
-            <Lock className="w-6 h-6" />
-          </div>
-          <p className="text-xs font-bold uppercase tracking-widest text-[#B86D83]">Restricted Route: /admin</p>
-          <h1 className="font-serif-editorial text-3xl font-bold text-[#30252A] mt-1">Glowora Admin Console</h1>
-          <p className="text-sm text-[#30252A]/70 mt-3 leading-relaxed">
-            The admin dashboard is temporarily locked. The previous browser-only passphrase and demo unlock were not secure and could expose customer orders.
-          </p>
-          <div className="mt-5 p-4 rounded-2xl bg-[#FFFAF7] border border-[#EAD8D0] text-xs text-[#30252A]/75 leading-relaxed">
-            Create a Supabase project, enable Supabase Auth, and apply the Row-Level Security policies before enabling administrator access.
-          </div>
-        </div>
+        <form onSubmit={submitLogin} className="w-full max-w-md bg-white rounded-3xl border border-[#EAD8D0] p-8 shadow-lg space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[#F8EDF0] text-[#B86D83] flex items-center justify-center"><Lock className="w-6 h-6" /></div>
+          <p className="text-xs font-bold uppercase tracking-widest text-[#B86D83]">Secure administrator sign-in</p>
+          <h1 className="font-serif-editorial text-3xl font-bold text-[#30252A]">Glowora Admin Console</h1>
+          <p className="text-sm text-[#30252A]/70">Sign in using the administrator account created in Supabase Authentication.</p>
+          <label className="block text-xs font-semibold text-[#30252A]">Email</label>
+          <input type="email" required autoComplete="username" value={loginEmail} onChange={e => setLoginEmail(e.target.value)} className="w-full px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm" />
+          <label className="block text-xs font-semibold text-[#30252A]">Password</label>
+          <input type="password" required autoComplete="current-password" value={loginPassword} onChange={e => setLoginPassword(e.target.value)} className="w-full px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm" />
+          {loginError && <p role="alert" className="text-xs text-rose-700">{loginError}</p>}
+          <button type="submit" disabled={loginLoading || !isSupabaseConfigured} className="w-full py-3 rounded-xl bg-[#30252A] text-white text-sm font-semibold disabled:opacity-50">{loginLoading ? 'Signing in…' : 'Sign In'}</button>
+          {!isSupabaseConfigured && <p className="text-xs text-amber-800">Supabase environment variables are missing.</p>}
+        </form>
       </div>
     );
   }
