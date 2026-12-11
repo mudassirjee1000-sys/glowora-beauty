@@ -2402,9 +2402,9 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
               </div>
             </div>
 
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
+            {!orderingEnabled && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
               Online ordering is not yet connected to the Glowora database. Cash on Delivery will remain the only payment method.
-            </div>
+            </div>}
             <button
               type="submit"
               disabled={!orderingEnabled}
