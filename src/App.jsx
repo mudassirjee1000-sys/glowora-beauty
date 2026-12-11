@@ -485,7 +485,7 @@ export default function App() {
   }, [products, isAdminAuthenticated, remoteCatalogLoaded]);
 
   useEffect(() => {
-    if (!supabase || !isAdminAuthenticated) return;
+    if (!supabase || !isAdminAuthenticated || !remoteCatalogLoaded) return;
     const rows = promoCodes.map(promo => ({
       id: promo.id, code: promo.code, description: promo.description || '',
       discount_percent: Number(promo.discountPercent), start_date: promo.startDate,
@@ -494,7 +494,7 @@ export default function App() {
     supabase.from('offers').upsert(rows).then(({ error }) => {
       if (error) showToast('Promotion changes were not saved: ' + error.message, 'error');
     });
-  }, [promoCodes, isAdminAuthenticated]);
+  }, [promoCodes, isAdminAuthenticated, remoteCatalogLoaded]);
 
   // Cart Derived Values
   const activeProducts = useMemo(() => products.filter(p => p.active), [products]);
@@ -2126,6 +2126,7 @@ function CartDrawer({
 // ============================================================================
 
 function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, orderingEnabled, onBackToShop }) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('Lahore');
@@ -2178,7 +2179,8 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
     setFormErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
-    onPlaceOrder({
+    setIsSubmitting(true);
+    await onPlaceOrder({
       customerName: customerName.trim(),
       phone: phone.trim(),
       city,
@@ -2197,6 +2199,7 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
       deliveryFee,
       total: finalTotal
     });
+    setIsSubmitting(false);
   };
 
   if (cart.length === 0) {
@@ -2407,10 +2410,10 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
             </div>}
             <button
               type="submit"
-              disabled={!orderingEnabled}
+              disabled={!orderingEnabled || isSubmitting}
               className="w-full py-4 px-6 rounded-2xl bg-[#B86D83] text-white font-semibold text-sm shadow-lg shadow-[#B86D83]/25 transition disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {orderingEnabled ? `Confirm COD Order • ${formatPKR(finalTotal)}` : 'Online Ordering Temporarily Unavailable'}
+              {!orderingEnabled ? 'Online Ordering Temporarily Unavailable' : isSubmitting ? 'Placing Your COD Order…' : `Confirm COD Order • ${formatPKR(finalTotal)}`}
             </button>
           </div>
         </div>
