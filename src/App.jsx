@@ -478,6 +478,14 @@ export default function App() {
   useEffect(() => {
     if (!supabase || !isAdminAuthenticated || !remoteCatalogLoaded) return;
     const saveProducts = async () => {
+      const { data: existing, error: readError } = await supabase.from('products').select('id');
+      if (readError) return showToast('Could not sync product list: ' + readError.message, 'error');
+      const keepIds = products.map(product => String(product.id));
+      const removedIds = (existing || []).map(row => row.id).filter(id => !keepIds.includes(id));
+      if (removedIds.length) {
+        const { error: deleteError } = await supabase.from('products').delete().in('id', removedIds);
+        if (deleteError) return showToast('Deleted products were not removed from the database: ' + deleteError.message, 'error');
+      }
       const { error } = await supabase.from('products').upsert(products.map(productToRow));
       if (error) showToast('Product changes were not saved: ' + error.message, 'error');
     };
@@ -491,9 +499,21 @@ export default function App() {
       discount_percent: Number(promo.discountPercent), start_date: promo.startDate,
       expiry_date: promo.expiryDate, active: Boolean(promo.active)
     }));
-    supabase.from('offers').upsert(rows).then(({ error }) => {
-      if (error) showToast('Promotion changes were not saved: ' + error.message, 'error');
-    });
+    const saveOffers = async () => {
+      const { data: existing, error: readError } = await supabase.from('offers').select('id');
+      if (readError) return showToast('Could not sync promotions: ' + readError.message, 'error');
+      const keepIds = promoCodes.map(promo => String(promo.id));
+      const removedIds = (existing || []).map(row => row.id).filter(id => !keepIds.includes(id));
+      if (removedIds.length) {
+        const { error: deleteError } = await supabase.from('offers').delete().in('id', removedIds);
+        if (deleteError) return showToast('Deleted promotions were not removed: ' + deleteError.message, 'error');
+      }
+      if (rows.length) {
+        const { error } = await supabase.from('offers').upsert(rows);
+        if (error) showToast('Promotion changes were not saved: ' + error.message, 'error');
+      }
+    };
+    saveOffers();
   }, [promoCodes, isAdminAuthenticated, remoteCatalogLoaded]);
 
   // Cart Derived Values
