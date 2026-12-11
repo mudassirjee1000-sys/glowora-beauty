@@ -299,94 +299,23 @@ const INITIAL_PROMO_CODES = [
   }
 ];
 
-const INITIAL_ORDERS = [
-  {
-    id: 'GLW-8491',
-    customerName: 'Ayesha Tariq',
-    phone: '0300-4829102',
-    city: 'Lahore',
-    address: 'House 42-B, Block K, Gulberg III, Lahore',
-    instructions: 'Call at the gate upon arrival.',
-    items: [
-      { id: 'prd-101', name: '10% Niacinamide + Zinc Clarifying Serum', price: 2850, quantity: 1, image: INITIAL_PRODUCTS[0].images[0] },
-      { id: 'prd-102', name: 'Velvet Cloud Soft-Matte Lip & Cheek Tint — Dusty Rose', price: 1650, quantity: 1, image: INITIAL_PRODUCTS[1].images[0] }
-    ],
-    subtotal: 4500,
-    discountAmount: 0,
-    promoCode: '',
-    deliveryFee: 0,
-    total: 4500,
-    paymentMethod: 'Cash on Delivery (COD)',
-    status: 'Delivered',
-    createdAt: '2026-12-04 14:22'
-  },
-  {
-    id: 'GLW-8492',
-    customerName: 'Zainab Mansoor',
-    phone: '0321-8930411',
-    city: 'Karachi',
-    address: 'Flat 304, Pearl Residency, Clifton Block 4, Karachi',
-    instructions: 'Evening delivery after 5 PM preferred.',
-    items: [
-      { id: 'prd-103', name: 'Ultra-Light Invisible Fluid Sunscreen SPF 50+ PA++++', price: 4450, quantity: 1, image: INITIAL_PRODUCTS[2].images[0] }
-    ],
-    subtotal: 4450,
-    discountAmount: 445,
-    promoCode: 'GLOW10',
-    deliveryFee: 0,
-    total: 4005,
-    paymentMethod: 'Cash on Delivery (COD)',
-    status: 'Confirmed',
-    createdAt: '2026-12-07 18:10'
-  },
-  {
-    id: 'GLW-8493',
-    customerName: 'Hira Kamran',
-    phone: '0333-5190284',
-    city: 'Islamabad',
-    address: 'Street 14, House 9, F-7/2, Islamabad',
-    instructions: '',
-    items: [
-      { id: 'prd-104', name: 'Cold-Pressed Rosemary & Argan Scalp Strengthening Oil', price: 1980, quantity: 1, image: INITIAL_PRODUCTS[3].images[0] }
-    ],
-    subtotal: 1980,
-    discountAmount: 0,
-    promoCode: '',
-    deliveryFee: 250,
-    total: 2230,
-    paymentMethod: 'Cash on Delivery (COD)',
-    status: 'Pending',
-    createdAt: '2026-12-08 11:45'
-  }
-];
+const INITIAL_ORDERS = []; // Never ship fabricated customer orders or personal data.
 
-const TESTIMONIALS = [
-  {
-    id: 1,
-    name: 'Mahnoor Siddiqui',
-    city: 'Lahore',
-    verifiedProduct: '10% Niacinamide Serum',
-    quote: 'Finding authentic skincare in Pakistan without inflated reseller markups used to be stressful. Glowora delivered in 48 hours via COD with batch details intact.'
-  },
-  {
-    id: 2,
-    name: 'Sana Farooq',
-    city: 'Karachi',
-    verifiedProduct: 'Velvet Cloud Tint — Dusty Rose',
-    quote: 'The Dusty Rose shade is made for brown skin tones! Zero patchiness even in Karachi humidity, and the packaging feels genuinely luxurious.'
-  },
-  {
-    id: 3,
-    name: 'Dr. Nimra Javed',
-    city: 'Islamabad',
-    verifiedProduct: 'Invisible Fluid SPF 50+',
-    quote: 'I appreciate that Glowora lists exact INCI ingredients and avoids exaggerated medical claims. Clean, honest, and super reliable COD service.'
-  }
-];
+const TESTIMONIALS = []; // Add only genuine, permissioned customer reviews.
 
 // ============================================================================
 // 2. HELPER UTILITIES
 // ============================================================================
+
+const getLocalDateISO = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const LIVE_ORDERING_ENABLED = false; // Enable only after shared, secure Supabase order storage is connected.
 
 const formatPKR = (amount) => {
   return `Rs. ${Number(amount || 0).toLocaleString('en-PK')}`;
@@ -598,7 +527,7 @@ export default function App() {
 
   // Handle COD Order Placement
   const handlePlaceOrder = (orderPayload) => {
-    const newOrderId = `GLW-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newOrderId = `GLW-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
     const now = new Date();
     const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
       now.getDate()
@@ -1540,7 +1469,7 @@ function HomePage({ heroOffer, products, lang, onNavigateShop, onSelectProduct, 
       )}
 
       {/* H. Customer Testimonials */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      {TESTIMONIALS.length > 0 && <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center max-w-xl mx-auto mb-10">
           <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#B86D83]">Verified Reviews</p>
           <h2 className="font-serif-editorial text-3xl sm:text-4xl font-bold text-[#30252A] mt-1">
@@ -2124,7 +2053,13 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
     setPromoError('');
     const code = promoInput.trim().toUpperCase();
     if (!code) return;
-    const found = promoCodes.find(p => p.code.toUpperCase() === code && p.active);
+    const today = getLocalDateISO();
+    const found = promoCodes.find(p =>
+      p.code.toUpperCase() === code &&
+      p.active &&
+      (!p.startDate || p.startDate <= today) &&
+      (!p.expiryDate || p.expiryDate >= today)
+    );
     if (!found) {
       setPromoError('Invalid or expired promo code.');
       setAppliedPromo(null);
@@ -2372,11 +2307,15 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
               </div>
             </div>
 
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
+              Online ordering is temporarily disabled while secure shared order storage is being configured. Cash on Delivery will remain the only payment method.
+            </div>
             <button
               type="submit"
-              className="w-full py-4 px-6 rounded-2xl bg-[#B86D83] hover:bg-[#a35b70] text-white font-semibold text-sm shadow-lg shadow-[#B86D83]/25 transition"
+              disabled={!LIVE_ORDERING_ENABLED}
+              className="w-full py-4 px-6 rounded-2xl bg-[#B86D83] text-white font-semibold text-sm shadow-lg shadow-[#B86D83]/25 transition disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Confirm COD Order • {formatPKR(finalTotal)}
+              {LIVE_ORDERING_ENABLED ? `Confirm COD Order • ${formatPKR(finalTotal)}` : 'Online Ordering Temporarily Unavailable'}
             </button>
           </div>
         </div>
@@ -2458,7 +2397,7 @@ function OrderSuccessPage({ order, onContinueShopping, onTrackOrder }) {
 // ============================================================================
 
 function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
-  const [queryId, setQueryId] = useState(initialOrderId || 'GLW-8492');
+  const [queryId, setQueryId] = useState(initialOrderId || '');
   const foundOrder = useMemo(
     () => orders.find(o => o.id.toLowerCase() === queryId.trim().toLowerCase()),
     [orders, queryId]
@@ -2475,7 +2414,7 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
           Track Your Glowora Order
         </h1>
         <p className="text-xs sm:text-sm text-[#30252A]/65 mt-1">
-          Enter your Order ID (e.g. GLW-8491, GLW-8492, GLW-8493) to check real-time status.
+          Enter the Order ID provided in your order confirmation to check its status.
         </p>
       </div>
 
@@ -2485,7 +2424,7 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
             type="text"
             value={queryId}
             onChange={e => setQueryId(e.target.value)}
-            placeholder="Enter Order ID (e.g. GLW-8492)"
+            placeholder="Enter your Order ID"
             className="flex-1 px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm font-bold uppercase focus:outline-none focus:border-[#B86D83]"
           />
         </div>
@@ -2536,10 +2475,7 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
 
             <div className="bg-[#FFFAF7] p-4 rounded-2xl border border-[#EAD8D0] text-xs sm:text-sm space-y-2">
               <p>
-                <strong>Recipient:</strong> {foundOrder.customerName} ({foundOrder.city})
-              </p>
-              <p>
-                <strong>Address:</strong> {foundOrder.address}
+                <strong>Delivery city:</strong> {foundOrder.city}
               </p>
               <p>
                 <strong>COD Amount:</strong>{' '}
@@ -2585,18 +2521,8 @@ function AdminPortal({
   const [authError, setAuthError] = useState('');
   const [adminTab, setAdminTab] = useState('overview'); // 'overview' | 'products' | 'offers' | 'orders' | 'inventory' | 'deploy'
 
-  // Login Gate
+  // Admin stays locked until server-verified authentication and database RLS are configured.
   if (!isAuthenticated) {
-    const handleLogin = (e) => {
-      e.preventDefault();
-      if (pinInput === 'glowora2026' || pinInput === '1234') {
-        onAuthenticate();
-        setAuthError('');
-      } else {
-        setAuthError('Invalid administrator passphrase. Use demo passphrase: glowora2026');
-      }
-    };
-
     return (
       <div className="min-h-[75vh] flex items-center justify-center px-4 py-12">
         <div className="w-full max-w-md bg-white rounded-3xl border border-[#EAD8D0] p-8 shadow-lg">
@@ -2604,43 +2530,13 @@ function AdminPortal({
             <Lock className="w-6 h-6" />
           </div>
           <p className="text-xs font-bold uppercase tracking-widest text-[#B86D83]">Restricted Route: /admin</p>
-          <h1 className="font-serif-editorial text-3xl font-bold text-[#30252A] mt-1">
-            Glowora Admin Console
-          </h1>
-          <p className="text-xs text-[#30252A]/65 mt-1.5 leading-relaxed">
-            Authorized store administrators only. In production, this route is guarded by Supabase Auth + Row-Level Security (RLS) role checks.
+          <h1 className="font-serif-editorial text-3xl font-bold text-[#30252A] mt-1">Glowora Admin Console</h1>
+          <p className="text-sm text-[#30252A]/70 mt-3 leading-relaxed">
+            The admin dashboard is temporarily locked. The previous browser-only passphrase and demo unlock were not secure and could expose customer orders.
           </p>
-
-          <form onSubmit={handleLogin} className="mt-6 space-y-4">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#30252A]/70 mb-1.5">
-                Admin Passphrase
-              </label>
-              <input
-                type="password"
-                value={pinInput}
-                onChange={e => setPinInput(e.target.value)}
-                placeholder="Enter passphrase (glowora2026)"
-                className="w-full px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm focus:outline-none focus:border-[#B86D83]"
-              />
-              {authError && <p className="text-xs text-rose-600 mt-1.5">{authError}</p>}
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-3.5 rounded-xl bg-[#30252A] hover:bg-[#B86D83] text-white text-sm font-semibold transition"
-            >
-              Sign In to Admin Dashboard
-            </button>
-
-            <button
-              type="button"
-              onClick={onAuthenticate}
-              className="w-full py-2.5 rounded-xl bg-[#F8EDF0] text-[#B86D83] text-xs font-bold hover:bg-[#EAD8D0] transition"
-            >
-              Quick Demo Unlock (One-Click Preview)
-            </button>
-          </form>
+          <div className="mt-5 p-4 rounded-2xl bg-[#FFFAF7] border border-[#EAD8D0] text-xs text-[#30252A]/75 leading-relaxed">
+            Create a Supabase project, enable Supabase Auth, and apply the Row-Level Security policies before enabling administrator access.
+          </div>
         </div>
       </div>
     );
@@ -3248,12 +3144,20 @@ function AdminOfferManager({ heroOffer, setHeroOffer, promoCodes, setPromoCodes,
   const [newCode, setNewCode] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newDiscount, setNewDiscount] = useState(15);
-  const [startDate, setStartDate] = useState('2026-12-01');
-  const [expiryDate, setExpiryDate] = useState('2026-12-31');
+  const [startDate, setStartDate] = useState(getLocalDateISO());
+  const [expiryDate, setExpiryDate] = useState(getLocalDateISO());
 
   const handleAddPromo = (e) => {
     e.preventDefault();
     if (!newCode.trim()) return;
+    if (!Number.isInteger(Number(newDiscount)) || Number(newDiscount) < 1 || Number(newDiscount) > 80) {
+      showToast('Discount must be between 1% and 80%.', 'error');
+      return;
+    }
+    if (!startDate || !expiryDate || expiryDate < startDate) {
+      showToast('Choose a valid promo date range.', 'error');
+      return;
+    }
     const created = {
       id: `promo-${Date.now()}`,
       code: newCode.trim().toUpperCase(),
