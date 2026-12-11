@@ -2486,7 +2486,7 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
           </div>
         ) : queryId.trim() ? (
           <div className="text-center py-10">
-            <p className="text-sm text-[#30252A]/65">No order found matching “{queryId}”.
+            <p className="text-sm text-[#30252A]/65">No order found matching “{queryId}”.</p>
             <button
               onClick={onNavigateShop}
               className="mt-4 text-xs font-bold text-[#B86D83] hover:underline"
