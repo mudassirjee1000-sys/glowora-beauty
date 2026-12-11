@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { supabase, isSupabaseConfigured, productFromRow, productToRow, orderFromRow } from './lib/supabase';
 import {
   ShoppingBag, Search, Menu, X, ChevronRight, ChevronLeft, Star, ShieldCheck,
   Truck, Sparkles, CheckCircle2, AlertTriangle, Package, ArrowRight, Plus, Minus,
@@ -299,94 +300,23 @@ const INITIAL_PROMO_CODES = [
   }
 ];
 
-const INITIAL_ORDERS = [
-  {
-    id: 'GLW-8491',
-    customerName: 'Ayesha Tariq',
-    phone: '0300-4829102',
-    city: 'Lahore',
-    address: 'House 42-B, Block K, Gulberg III, Lahore',
-    instructions: 'Call at the gate upon arrival.',
-    items: [
-      { id: 'prd-101', name: '10% Niacinamide + Zinc Clarifying Serum', price: 2850, quantity: 1, image: INITIAL_PRODUCTS[0].images[0] },
-      { id: 'prd-102', name: 'Velvet Cloud Soft-Matte Lip & Cheek Tint — Dusty Rose', price: 1650, quantity: 1, image: INITIAL_PRODUCTS[1].images[0] }
-    ],
-    subtotal: 4500,
-    discountAmount: 0,
-    promoCode: '',
-    deliveryFee: 0,
-    total: 4500,
-    paymentMethod: 'Cash on Delivery (COD)',
-    status: 'Delivered',
-    createdAt: '2026-12-04 14:22'
-  },
-  {
-    id: 'GLW-8492',
-    customerName: 'Zainab Mansoor',
-    phone: '0321-8930411',
-    city: 'Karachi',
-    address: 'Flat 304, Pearl Residency, Clifton Block 4, Karachi',
-    instructions: 'Evening delivery after 5 PM preferred.',
-    items: [
-      { id: 'prd-103', name: 'Ultra-Light Invisible Fluid Sunscreen SPF 50+ PA++++', price: 4450, quantity: 1, image: INITIAL_PRODUCTS[2].images[0] }
-    ],
-    subtotal: 4450,
-    discountAmount: 445,
-    promoCode: 'GLOW10',
-    deliveryFee: 0,
-    total: 4005,
-    paymentMethod: 'Cash on Delivery (COD)',
-    status: 'Confirmed',
-    createdAt: '2026-12-07 18:10'
-  },
-  {
-    id: 'GLW-8493',
-    customerName: 'Hira Kamran',
-    phone: '0333-5190284',
-    city: 'Islamabad',
-    address: 'Street 14, House 9, F-7/2, Islamabad',
-    instructions: '',
-    items: [
-      { id: 'prd-104', name: 'Cold-Pressed Rosemary & Argan Scalp Strengthening Oil', price: 1980, quantity: 1, image: INITIAL_PRODUCTS[3].images[0] }
-    ],
-    subtotal: 1980,
-    discountAmount: 0,
-    promoCode: '',
-    deliveryFee: 250,
-    total: 2230,
-    paymentMethod: 'Cash on Delivery (COD)',
-    status: 'Pending',
-    createdAt: '2026-12-08 11:45'
-  }
-];
+const INITIAL_ORDERS = []; // Never ship fabricated customer orders or personal data.
 
-const TESTIMONIALS = [
-  {
-    id: 1,
-    name: 'Mahnoor Siddiqui',
-    city: 'Lahore',
-    verifiedProduct: '10% Niacinamide Serum',
-    quote: 'Finding authentic skincare in Pakistan without inflated reseller markups used to be stressful. Glowora delivered in 48 hours via COD with batch details intact.'
-  },
-  {
-    id: 2,
-    name: 'Sana Farooq',
-    city: 'Karachi',
-    verifiedProduct: 'Velvet Cloud Tint — Dusty Rose',
-    quote: 'The Dusty Rose shade is made for brown skin tones! Zero patchiness even in Karachi humidity, and the packaging feels genuinely luxurious.'
-  },
-  {
-    id: 3,
-    name: 'Dr. Nimra Javed',
-    city: 'Islamabad',
-    verifiedProduct: 'Invisible Fluid SPF 50+',
-    quote: 'I appreciate that Glowora lists exact INCI ingredients and avoids exaggerated medical claims. Clean, honest, and super reliable COD service.'
-  }
-];
+const TESTIMONIALS = []; // Add only genuine, permissioned customer reviews.
 
 // ============================================================================
 // 2. HELPER UTILITIES
 // ============================================================================
+
+const getLocalDateISO = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const LIVE_ORDERING_ENABLED = isSupabaseConfigured;
 
 const formatPKR = (amount) => {
   return `Rs. ${Number(amount || 0).toLocaleString('en-PK')}`;
@@ -420,7 +350,8 @@ export default function App() {
   const [orders, setOrders] = useState(() => {
     try {
       const saved = localStorage.getItem('glowora_orders_v1');
-      return saved ? JSON.parse(saved) : INITIAL_ORDERS;
+      const parsed = saved ? JSON.parse(saved) : INITIAL_ORDERS;
+      return Array.isArray(parsed) ? parsed.filter(order => !['GLW-8491', 'GLW-8492', 'GLW-8493'].includes(order?.id)) : INITIAL_ORDERS;
     } catch {
       return INITIAL_ORDERS;
     }
@@ -485,11 +416,105 @@ export default function App() {
 
   // Admin Auth State
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+  const [backendReady, setBackendReady] = useState(false);
+  const [remoteCatalogLoaded, setRemoteCatalogLoaded] = useState(false);
 
   const showToast = (msg, type = 'success') => {
     setToastMessage({ msg, type });
     setTimeout(() => setToastMessage(null), 3200);
   };
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const loadStorefrontData = async () => {
+      const [{ data: productRows, error: productError }, { data: offerRows }] = await Promise.all([
+        supabase.from('products').select('*').order('created_at', { ascending: true }),
+        supabase.from('offers').select('*').eq('active', true)
+      ]);
+      if (!active) return;
+      if (!productError && productRows?.length) setProducts(productRows.map(productFromRow));
+      if (offerRows?.length) setPromoCodes(offerRows.map(row => ({
+        id: row.id, code: row.code, description: row.description,
+        discountPercent: row.discount_percent, startDate: row.start_date,
+        expiryDate: row.expiry_date, active: row.active
+      })));
+      setRemoteCatalogLoaded(!productError);
+      const { error: rpcError } = await supabase.rpc('track_glowora_order', { p_order_id: '__glowora_health_check__' });
+      if (active) setBackendReady(!productError && !rpcError && Boolean(productRows?.length));
+    };
+    loadStorefrontData();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const verifySession = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      const { data: profile } = await supabase.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
+      if (active) setIsAdminAuthenticated(profile?.role === 'admin');
+    };
+    verifySession();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session && active) setIsAdminAuthenticated(false);
+    });
+    return () => { active = false; subscription.unsubscribe(); };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !isAdminAuthenticated) return;
+    let active = true;
+    const loadOrders = async () => {
+      const { data, error } = await supabase.from('orders').select('*, order_items(*)').order('created_at', { ascending: false });
+      if (active && !error) setOrders((data || []).map(orderFromRow));
+      if (active && error) showToast('Could not load orders: ' + error.message, 'error');
+    };
+    loadOrders();
+    return () => { active = false; };
+  }, [isAdminAuthenticated]);
+
+  useEffect(() => {
+    if (!supabase || !isAdminAuthenticated || !remoteCatalogLoaded) return;
+    const saveProducts = async () => {
+      const { data: existing, error: readError } = await supabase.from('products').select('id');
+      if (readError) return showToast('Could not sync product list: ' + readError.message, 'error');
+      const keepIds = products.map(product => String(product.id));
+      const removedIds = (existing || []).map(row => row.id).filter(id => !keepIds.includes(id));
+      if (removedIds.length) {
+        const { error: deleteError } = await supabase.from('products').delete().in('id', removedIds);
+        if (deleteError) return showToast('Deleted products were not removed from the database: ' + deleteError.message, 'error');
+      }
+      const { error } = await supabase.from('products').upsert(products.map(productToRow));
+      if (error) showToast('Product changes were not saved: ' + error.message, 'error');
+    };
+    saveProducts();
+  }, [products, isAdminAuthenticated, remoteCatalogLoaded]);
+
+  useEffect(() => {
+    if (!supabase || !isAdminAuthenticated || !remoteCatalogLoaded) return;
+    const rows = promoCodes.map(promo => ({
+      id: promo.id, code: promo.code, description: promo.description || '',
+      discount_percent: Number(promo.discountPercent), start_date: promo.startDate,
+      expiry_date: promo.expiryDate, active: Boolean(promo.active)
+    }));
+    const saveOffers = async () => {
+      const { data: existing, error: readError } = await supabase.from('offers').select('id');
+      if (readError) return showToast('Could not sync promotions: ' + readError.message, 'error');
+      const keepIds = promoCodes.map(promo => String(promo.id));
+      const removedIds = (existing || []).map(row => row.id).filter(id => !keepIds.includes(id));
+      if (removedIds.length) {
+        const { error: deleteError } = await supabase.from('offers').delete().in('id', removedIds);
+        if (deleteError) return showToast('Deleted promotions were not removed: ' + deleteError.message, 'error');
+      }
+      if (rows.length) {
+        const { error } = await supabase.from('offers').upsert(rows);
+        if (error) showToast('Promotion changes were not saved: ' + error.message, 'error');
+      }
+    };
+    saveOffers();
+  }, [promoCodes, isAdminAuthenticated, remoteCatalogLoaded]);
 
   // Cart Derived Values
   const activeProducts = useMemo(() => products.filter(p => p.active), [products]);
@@ -596,31 +621,37 @@ export default function App() {
       });
   }, [activeProducts, selectedCategory, maxPriceFilter, inStockOnly, searchQuery, sortBy]);
 
-  // Handle COD Order Placement
-  const handlePlaceOrder = (orderPayload) => {
-    const newOrderId = `GLW-${Math.floor(1000 + Math.random() * 9000)}`;
-    const now = new Date();
-    const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate()
-    ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
+  const handlePlaceOrder = async (orderPayload) => {
+    if (!supabase || !backendReady) {
+      showToast('Online ordering is not ready yet. Please try again later.', 'error');
+      return;
+    }
+    const { data, error } = await supabase.rpc('place_glowora_cod_order', {
+      p_customer_name: orderPayload.customerName,
+      p_phone: orderPayload.phone,
+      p_city: orderPayload.city,
+      p_address: orderPayload.address,
+      p_instructions: orderPayload.instructions,
+      p_items: orderPayload.items.map(item => ({ id: item.id, quantity: item.quantity })),
+      p_promo_code: orderPayload.promoCode || null
+    });
+    if (error) return showToast(error.message || 'Your order could not be placed.', 'error');
     const newOrder = {
-      id: newOrderId,
-      ...orderPayload,
-      paymentMethod: 'Cash on Delivery (COD)',
-      status: 'Pending',
-      createdAt: formattedDate
+      id: data.id, customerName: data.customer_name, phone: data.phone,
+      city: data.city, address: data.address, instructions: data.instructions || '',
+      subtotal: Number(data.subtotal_pkr), discountAmount: Number(data.discount_pkr),
+      promoCode: data.promo_code || '', deliveryFee: Number(data.delivery_fee_pkr),
+      total: Number(data.total_pkr), paymentMethod: data.payment_method,
+      status: data.status, createdAt: new Date(data.created_at).toLocaleString(),
+      items: (data.items || []).map(item => ({
+        id: item.product_id, name: item.product_name,
+        price: Number(item.unit_price_pkr), quantity: Number(item.quantity)
+      }))
     };
-
-    // Deduct ordered stock from inventory
-    setProducts(prev =>
-      prev.map(prod => {
-        const orderedItem = orderPayload.items.find(i => i.id === prod.id);
-        if (!orderedItem) return prod;
-        return { ...prod, stock: Math.max(0, prod.stock - orderedItem.quantity) };
-      })
-    );
-
+    setProducts(prev => prev.map(product => {
+      const ordered = newOrder.items.find(item => item.id === product.id);
+      return ordered ? { ...product, stock: Math.max(0, product.stock - ordered.quantity) } : product;
+    }));
     setOrders(prev => [newOrder, ...prev]);
     setLastPlacedOrder(newOrder);
     setCart([]);
@@ -1014,6 +1045,7 @@ export default function App() {
             deliveryFee={deliveryFee}
             promoCodes={promoCodes}
             onPlaceOrder={handlePlaceOrder}
+            orderingEnabled={backendReady}
             onBackToShop={() => setActiveView('shop')}
           />
         )}
@@ -1037,8 +1069,20 @@ export default function App() {
         {activeView === 'admin' && (
           <AdminPortal
             isAuthenticated={isAdminAuthenticated}
-            onAuthenticate={() => setIsAdminAuthenticated(true)}
-            onLogout={() => {
+            onAuthenticate={async (email, password) => {
+              if (!supabase) return { error: { message: 'Supabase is not configured.' } };
+              const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+              if (error) return { error };
+              const { data: profile, error: profileError } = await supabase.from('profiles').select('role').eq('id', data.user.id).maybeSingle();
+              if (profileError || profile?.role !== 'admin') {
+                await supabase.auth.signOut();
+                return { error: { message: 'This account is not authorized as a Glowora administrator.' } };
+              }
+              setIsAdminAuthenticated(true);
+              return { error: null };
+            }}
+            onLogout={async () => {
+              if (supabase) await supabase.auth.signOut();
               setIsAdminAuthenticated(false);
               setActiveView('home');
             }}
@@ -1540,7 +1584,7 @@ function HomePage({ heroOffer, products, lang, onNavigateShop, onSelectProduct, 
       )}
 
       {/* H. Customer Testimonials */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      {TESTIMONIALS.length > 0 && <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center max-w-xl mx-auto mb-10">
           <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#B86D83]">Verified Reviews</p>
           <h2 className="font-serif-editorial text-3xl sm:text-4xl font-bold text-[#30252A] mt-1">
@@ -1574,7 +1618,7 @@ function HomePage({ heroOffer, products, lang, onNavigateShop, onSelectProduct, 
             </div>
           ))}
         </div>
-      </section>
+      </section>}
     </div>
   );
 }
@@ -2101,7 +2145,8 @@ function CartDrawer({
 // 9. CHECKOUT PAGE (STRICTLY CASH ON DELIVERY ONLY — PAKISTAN)
 // ============================================================================
 
-function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, onBackToShop }) {
+function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, orderingEnabled, onBackToShop }) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('Lahore');
@@ -2124,7 +2169,13 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
     setPromoError('');
     const code = promoInput.trim().toUpperCase();
     if (!code) return;
-    const found = promoCodes.find(p => p.code.toUpperCase() === code && p.active);
+    const today = getLocalDateISO();
+    const found = promoCodes.find(p =>
+      p.code.toUpperCase() === code &&
+      p.active &&
+      (!p.startDate || p.startDate <= today) &&
+      (!p.expiryDate || p.expiryDate >= today)
+    );
     if (!found) {
       setPromoError('Invalid or expired promo code.');
       setAppliedPromo(null);
@@ -2133,7 +2184,7 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
     setAppliedPromo(found);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const errors = {};
     if (customerName.trim().length < 3) errors.customerName = 'Please enter your full name.';
@@ -2148,7 +2199,8 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
     setFormErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
-    onPlaceOrder({
+    setIsSubmitting(true);
+    await onPlaceOrder({
       customerName: customerName.trim(),
       phone: phone.trim(),
       city,
@@ -2167,6 +2219,7 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
       deliveryFee,
       total: finalTotal
     });
+    setIsSubmitting(false);
   };
 
   if (cart.length === 0) {
@@ -2372,11 +2425,15 @@ function CheckoutPage({ cart, subtotal, deliveryFee, promoCodes, onPlaceOrder, o
               </div>
             </div>
 
+            {!orderingEnabled && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
+              Online ordering is not yet connected to the Glowora database. Cash on Delivery will remain the only payment method.
+            </div>}
             <button
               type="submit"
-              className="w-full py-4 px-6 rounded-2xl bg-[#B86D83] hover:bg-[#a35b70] text-white font-semibold text-sm shadow-lg shadow-[#B86D83]/25 transition"
+              disabled={!orderingEnabled || isSubmitting}
+              className="w-full py-4 px-6 rounded-2xl bg-[#B86D83] text-white font-semibold text-sm shadow-lg shadow-[#B86D83]/25 transition disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Confirm COD Order • {formatPKR(finalTotal)}
+              {!orderingEnabled ? 'Online Ordering Temporarily Unavailable' : isSubmitting ? 'Placing Your COD Order…' : `Confirm COD Order • ${formatPKR(finalTotal)}`}
             </button>
           </div>
         </div>
@@ -2458,11 +2515,26 @@ function OrderSuccessPage({ order, onContinueShopping, onTrackOrder }) {
 // ============================================================================
 
 function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
-  const [queryId, setQueryId] = useState(initialOrderId || 'GLW-8492');
-  const foundOrder = useMemo(
+  const [queryId, setQueryId] = useState(initialOrderId || '');
+  const [remoteOrder, setRemoteOrder] = useState(null);
+  const [trackLoading, setTrackLoading] = useState(false);
+  useEffect(() => {
+    if (!supabase || !queryId.trim()) { setRemoteOrder(null); return; }
+    let active = true;
+    const timer = setTimeout(async () => {
+      setTrackLoading(true);
+      const { data, error } = await supabase.rpc('track_glowora_order', { p_order_id: queryId.trim() });
+      if (!active) return;
+      setRemoteOrder(!error && data ? data : null);
+      setTrackLoading(false);
+    }, 350);
+    return () => { active = false; clearTimeout(timer); };
+  }, [queryId]);
+  const localOrder = useMemo(
     () => orders.find(o => o.id.toLowerCase() === queryId.trim().toLowerCase()),
     [orders, queryId]
   );
+  const foundOrder = remoteOrder ? { id: remoteOrder.id, status: remoteOrder.status, city: remoteOrder.city, total: localOrder?.total } : localOrder;
 
   const steps = ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered'];
   const currentStepIdx = foundOrder ? steps.indexOf(foundOrder.status) : -1;
@@ -2475,7 +2547,7 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
           Track Your Glowora Order
         </h1>
         <p className="text-xs sm:text-sm text-[#30252A]/65 mt-1">
-          Enter your Order ID (e.g. GLW-8491, GLW-8492, GLW-8493) to check real-time status.
+          Enter the Order ID provided in your order confirmation to check its status.
         </p>
       </div>
 
@@ -2485,7 +2557,7 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
             type="text"
             value={queryId}
             onChange={e => setQueryId(e.target.value)}
-            placeholder="Enter Order ID (e.g. GLW-8492)"
+            placeholder="Enter your Order ID"
             className="flex-1 px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm font-bold uppercase focus:outline-none focus:border-[#B86D83]"
           />
         </div>
@@ -2536,18 +2608,17 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
 
             <div className="bg-[#FFFAF7] p-4 rounded-2xl border border-[#EAD8D0] text-xs sm:text-sm space-y-2">
               <p>
-                <strong>Recipient:</strong> {foundOrder.customerName} ({foundOrder.city})
+                <strong>Delivery city:</strong> {foundOrder.city}
               </p>
               <p>
-                <strong>Address:</strong> {foundOrder.address}
-              </p>
-              <p>
-                <strong>COD Amount:</strong>{' '}
-                <span className="font-bold text-[#B86D83]">{formatPKR(foundOrder.total)}</span>
+                {Number.isFinite(foundOrder.total) && <><strong>COD Amount:</strong>{' '}
+                <span className="font-bold text-[#B86D83]">{formatPKR(foundOrder.total)}</span></>}
               </p>
             </div>
           </div>
-        ) : (
+        ) : queryId.trim() && trackLoading ? (
+          <p className="text-center py-8 text-sm text-[#30252A]/60">Checking your order status…</p>
+        ) : queryId.trim() ? (
           <div className="text-center py-10">
             <p className="text-sm text-[#30252A]/65">No order found matching “{queryId}”.</p>
             <button
@@ -2557,6 +2628,8 @@ function OrderTrackingPage({ orders, initialOrderId, onNavigateShop }) {
               Browse Storefront
             </button>
           </div>
+        ) : (
+          <p className="text-center py-8 text-sm text-[#30252A]/60">Your order status will appear here after you enter your Order ID.</p>
         )}
       </div>
     </div>
@@ -2581,67 +2654,36 @@ function AdminPortal({
   setPromoCodes,
   showToast
 }) {
-  const [pinInput, setPinInput] = useState('');
-  const [authError, setAuthError] = useState('');
-  const [adminTab, setAdminTab] = useState('overview'); // 'overview' | 'products' | 'offers' | 'orders' | 'inventory' | 'deploy'
+  const [adminTab, setAdminTab] = useState('overview');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
 
-  // Login Gate
   if (!isAuthenticated) {
-    const handleLogin = (e) => {
-      e.preventDefault();
-      if (pinInput === 'glowora2026' || pinInput === '1234') {
-        onAuthenticate();
-        setAuthError('');
-      } else {
-        setAuthError('Invalid administrator passphrase. Use demo passphrase: glowora2026');
-      }
+    const submitLogin = async (event) => {
+      event.preventDefault();
+      setLoginError('');
+      setLoginLoading(true);
+      const result = await onAuthenticate(loginEmail.trim(), loginPassword);
+      setLoginLoading(false);
+      if (result?.error) setLoginError(result.error.message || 'Sign-in failed.');
     };
-
     return (
       <div className="min-h-[75vh] flex items-center justify-center px-4 py-12">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-[#EAD8D0] p-8 shadow-lg">
-          <div className="w-12 h-12 rounded-2xl bg-[#F8EDF0] text-[#B86D83] flex items-center justify-center mb-5">
-            <Lock className="w-6 h-6" />
-          </div>
-          <p className="text-xs font-bold uppercase tracking-widest text-[#B86D83]">Restricted Route: /admin</p>
-          <h1 className="font-serif-editorial text-3xl font-bold text-[#30252A] mt-1">
-            Glowora Admin Console
-          </h1>
-          <p className="text-xs text-[#30252A]/65 mt-1.5 leading-relaxed">
-            Authorized store administrators only. In production, this route is guarded by Supabase Auth + Row-Level Security (RLS) role checks.
-          </p>
-
-          <form onSubmit={handleLogin} className="mt-6 space-y-4">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#30252A]/70 mb-1.5">
-                Admin Passphrase
-              </label>
-              <input
-                type="password"
-                value={pinInput}
-                onChange={e => setPinInput(e.target.value)}
-                placeholder="Enter passphrase (glowora2026)"
-                className="w-full px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm focus:outline-none focus:border-[#B86D83]"
-              />
-              {authError && <p className="text-xs text-rose-600 mt-1.5">{authError}</p>}
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-3.5 rounded-xl bg-[#30252A] hover:bg-[#B86D83] text-white text-sm font-semibold transition"
-            >
-              Sign In to Admin Dashboard
-            </button>
-
-            <button
-              type="button"
-              onClick={onAuthenticate}
-              className="w-full py-2.5 rounded-xl bg-[#F8EDF0] text-[#B86D83] text-xs font-bold hover:bg-[#EAD8D0] transition"
-            >
-              Quick Demo Unlock (One-Click Preview)
-            </button>
-          </form>
-        </div>
+        <form onSubmit={submitLogin} className="w-full max-w-md bg-white rounded-3xl border border-[#EAD8D0] p-8 shadow-lg space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[#F8EDF0] text-[#B86D83] flex items-center justify-center"><Lock className="w-6 h-6" /></div>
+          <p className="text-xs font-bold uppercase tracking-widest text-[#B86D83]">Secure administrator sign-in</p>
+          <h1 className="font-serif-editorial text-3xl font-bold text-[#30252A]">Glowora Admin Console</h1>
+          <p className="text-sm text-[#30252A]/70">Sign in using the administrator account created in Supabase Authentication.</p>
+          <label className="block text-xs font-semibold text-[#30252A]">Email</label>
+          <input type="email" required autoComplete="username" value={loginEmail} onChange={e => setLoginEmail(e.target.value)} className="w-full px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm" />
+          <label className="block text-xs font-semibold text-[#30252A]">Password</label>
+          <input type="password" required autoComplete="current-password" value={loginPassword} onChange={e => setLoginPassword(e.target.value)} className="w-full px-4 py-3 rounded-xl bg-[#FFFAF7] border border-[#EAD8D0] text-sm" />
+          {loginError && <p role="alert" className="text-xs text-rose-700">{loginError}</p>}
+          <button type="submit" disabled={loginLoading || !isSupabaseConfigured} className="w-full py-3 rounded-xl bg-[#30252A] text-white text-sm font-semibold disabled:opacity-50">{loginLoading ? 'Signing in…' : 'Sign In'}</button>
+          {!isSupabaseConfigured && <p className="text-xs text-amber-800">Supabase environment variables are missing.</p>}
+        </form>
       </div>
     );
   }
@@ -3248,12 +3290,20 @@ function AdminOfferManager({ heroOffer, setHeroOffer, promoCodes, setPromoCodes,
   const [newCode, setNewCode] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newDiscount, setNewDiscount] = useState(15);
-  const [startDate, setStartDate] = useState('2026-12-01');
-  const [expiryDate, setExpiryDate] = useState('2026-12-31');
+  const [startDate, setStartDate] = useState(getLocalDateISO());
+  const [expiryDate, setExpiryDate] = useState(getLocalDateISO());
 
   const handleAddPromo = (e) => {
     e.preventDefault();
     if (!newCode.trim()) return;
+    if (!Number.isInteger(Number(newDiscount)) || Number(newDiscount) < 1 || Number(newDiscount) > 80) {
+      showToast('Discount must be between 1% and 80%.', 'error');
+      return;
+    }
+    if (!startDate || !expiryDate || expiryDate < startDate) {
+      showToast('Choose a valid promo date range.', 'error');
+      return;
+    }
     const created = {
       id: `promo-${Date.now()}`,
       code: newCode.trim().toUpperCase(),
@@ -3464,7 +3514,10 @@ function AdminOrderManager({ orders, setOrders, showToast }) {
     });
   }, [orders, statusFilter, searchTerm]);
 
-  const updateOrderStatus = (orderId, nextStatus) => {
+  const updateOrderStatus = async (orderId, nextStatus) => {
+    if (!supabase) return showToast('Supabase is not configured.', 'error');
+    const { error } = await supabase.from('orders').update({ status: nextStatus }).eq('id', orderId);
+    if (error) return showToast('Order status was not saved: ' + error.message, 'error');
     setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, status: nextStatus } : o)));
     showToast(`Order ${orderId} updated to ${nextStatus}`);
   };
